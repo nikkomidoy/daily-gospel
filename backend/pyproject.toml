@@ -1,0 +1,27 @@
+[project]
+name = "daily-gospel"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "django>=6.1,<7.0",
+    "django-environ>=0.14.0",
+    "djangorestframework>=3.18.3",
+    "gunicorn>=27.0.1",
+    "psycopg[binary]>=3.3.10",
+    "requests>=2.34.2",
+    "whitenoise>=6.12.0",
+]
+
+[dependency-groups]
+dev = [
+    "cfn-lint>=1.64.0",
+    "pyyaml>=6.0.5",
+    "ruff>=0.17.8",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+# Django and DRF configure classes with plain lists.
+ignore = ["RUF012"]

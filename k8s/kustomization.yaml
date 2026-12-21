@@ -1,0 +1,14 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: daily-gospel
+resources:
+  - namespace.yaml
+  - config.yaml
+  - secret.yaml # copy secret.example.yaml and fill it in; git ignores the copy
+  - web.yaml
+  - ingress.yaml
+  - prepare-week.yaml
+images:
+  - name: daily-gospel
+    newName: ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/daily-gospel
+    newTag: CHANGE_ME

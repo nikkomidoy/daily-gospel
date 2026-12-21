@@ -1,0 +1,440 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Daily Gospel on ECS Fargate, with a load balancer, HTTPS and PostgreSQL.
+
+Parameters:
+  DomainName:
+    Type: String
+    Description: Full address of the app, for example gospel.example.com
+  HostedZoneId:
+    Type: String
+    Default: ""
+    Description: Route 53 zone of the domain. Leave empty when DNS is managed elsewhere.
+  ImageUri:
+    Type: String
+  TimeZone:
+    Type: String
+    Default: UTC
+  GospelLanguage:
+    Type: String
+    Default: AM
+  MinTasks:
+    Type: Number
+    Default: 1
+  MaxTasks:
+    Type: Number
+    Default: 4
+  DbInstanceClass:
+    Type: String
+    Default: db.t4g.micro
+
+Conditions:
+  HasZone: !Not [!Equals [!Ref HostedZoneId, ""]]
+
+Resources:
+  # Network. Containers sit in public subnets, reachable only from the load balancer:
+  # they need outbound internet, and this avoids paying for a NAT gateway.
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.40.0.0/16
+      EnableDnsHostnames: true
+      Tags: [{ Key: Name, Value: !Ref AWS::StackName }]
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.0.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.1.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+  PrivateSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.10.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+  PrivateSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.11.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+  PublicRoutesA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      RouteTableId: !Ref PublicRouteTable
+  PublicRoutesB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetB
+      RouteTableId: !Ref PublicRouteTable
+
+  LoadBalancerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Web traffic from the internet
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0 }
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0 }
+  AppSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: App containers, reachable from the load balancer only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8000
+          ToPort: 8000
+          SourceSecurityGroupId: !Ref LoadBalancerSecurityGroup
+  DatabaseSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: PostgreSQL, reachable from the app only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 5432
+          ToPort: 5432
+          SourceSecurityGroupId: !Ref AppSecurityGroup
+
+  # Secrets
+  DjangoSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: Django secret key
+      GenerateSecretString: { PasswordLength: 60, ExcludePunctuation: true }
+  DatabaseSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: PostgreSQL login
+      GenerateSecretString:
+        SecretStringTemplate: '{"username": "gospel"}'
+        GenerateStringKey: password
+        PasswordLength: 40
+        ExcludePunctuation: true
+  MetaSecret:
+    # Fill in through the AWS console. Deploys leave your values alone.
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: WhatsApp and Facebook API credentials (only for automatic sending)
+      SecretString: >-
+        {"WHATSAPP_PHONE_NUMBER_ID": "not-set", "WHATSAPP_ACCESS_TOKEN": "not-set",
+        "FACEBOOK_PAGE_ID": "not-set", "FACEBOOK_PAGE_ACCESS_TOKEN": "not-set"}
+
+  # Database
+  DatabaseSubnets:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Private subnets
+      SubnetIds: [!Ref PrivateSubnetA, !Ref PrivateSubnetB]
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      Engine: postgres
+      EngineVersion: "17"
+      DBInstanceClass: !Ref DbInstanceClass
+      DBName: gospel
+      MasterUsername: !Sub "{{resolve:secretsmanager:${DatabaseSecret}:SecretString:username}}"
+      MasterUserPassword: !Sub "{{resolve:secretsmanager:${DatabaseSecret}:SecretString:password}}"
+      AllocatedStorage: "20"
+      StorageType: gp3
+      StorageEncrypted: true
+      BackupRetentionPeriod: 7
+      DeletionProtection: true
+      PubliclyAccessible: false
+      DBSubnetGroupName: !Ref DatabaseSubnets
+      VPCSecurityGroups: [!Ref DatabaseSecurityGroup]
+
+  # HTTPS and load balancing
+  Certificate:
+    # Without a hosted zone, stack creation waits here until you add the DNS record ACM shows.
+    Type: AWS::CertificateManager::Certificate
+    Properties:
+      DomainName: !Ref DomainName
+      ValidationMethod: DNS
+      DomainValidationOptions: !If
+        - HasZone
+        - - { DomainName: !Ref DomainName, HostedZoneId: !Ref HostedZoneId }
+        - !Ref AWS::NoValue
+  LoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    DependsOn: PublicRoute
+    Properties:
+      Scheme: internet-facing
+      Subnets: [!Ref PublicSubnetA, !Ref PublicSubnetB]
+      SecurityGroups: [!Ref LoadBalancerSecurityGroup]
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref Vpc
+      TargetType: ip
+      Port: 8000
+      Protocol: HTTP
+      HealthCheckPath: /healthz
+      HealthCheckIntervalSeconds: 15
+      TargetGroupAttributes:
+        - { Key: deregistration_delay.timeout_seconds, Value: "30" }
+  HttpListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: redirect
+          RedirectConfig: { Protocol: HTTPS, Port: "443", StatusCode: HTTP_301 }
+  HttpsListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 443
+      Protocol: HTTPS
+      SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
+      Certificates: [{ CertificateArn: !Ref Certificate }]
+      DefaultActions: [{ Type: forward, TargetGroupArn: !Ref TargetGroup }]
+  DnsRecord:
+    Type: AWS::Route53::RecordSet
+    Condition: HasZone
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref DomainName
+      Type: A
+      AliasTarget:
+        DNSName: !GetAtt LoadBalancer.DNSName
+        HostedZoneId: !GetAtt LoadBalancer.CanonicalHostedZoneID
+
+  # Containers
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      RetentionInDays: 30
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Policies:
+        - PolicyName: read-secrets
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: [!Ref DjangoSecret, !Ref DatabaseSecret, !Ref MetaSecret]
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ecs-exec # lets you open a shell to create users
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ssmmessages:CreateControlChannel
+                  - ssmmessages:CreateDataChannel
+                  - ssmmessages:OpenControlChannel
+                  - ssmmessages:OpenDataChannel
+                Resource: "*"
+  Cluster:
+    Type: AWS::ECS::Cluster
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      Family: !Ref AWS::StackName
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: "256"
+      Memory: "1024"
+      RuntimePlatform: { CpuArchitecture: ARM64, OperatingSystemFamily: LINUX }
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: migrate
+          Image: !Ref ImageUri
+          Essential: false
+          Command: [python, manage.py, migrate_safely]
+          Environment:
+            - { Name: DJANGO_ALLOWED_HOSTS, Value: !Ref DomainName }
+            - { Name: DJANGO_BEHIND_PROXY, Value: "true" }
+            - { Name: APP_TIME_ZONE, Value: !Ref TimeZone }
+            - { Name: GOSPEL_LANGUAGE, Value: !Ref GospelLanguage }
+            - { Name: WEB_CONCURRENCY, Value: "2" }
+            - { Name: DB_HOST, Value: !GetAtt Database.Endpoint.Address }
+            - { Name: DB_PORT, Value: !GetAtt Database.Endpoint.Port }
+            - { Name: DB_NAME, Value: gospel }
+          Secrets:
+            - { Name: DJANGO_SECRET_KEY, ValueFrom: !Ref DjangoSecret }
+            - { Name: DB_USER, ValueFrom: !Sub "${DatabaseSecret}:username::" }
+            - { Name: DB_PASSWORD, ValueFrom: !Sub "${DatabaseSecret}:password::" }
+            - { Name: WHATSAPP_PHONE_NUMBER_ID, ValueFrom: !Sub "${MetaSecret}:WHATSAPP_PHONE_NUMBER_ID::" }
+            - { Name: WHATSAPP_ACCESS_TOKEN, ValueFrom: !Sub "${MetaSecret}:WHATSAPP_ACCESS_TOKEN::" }
+            - { Name: FACEBOOK_PAGE_ID, ValueFrom: !Sub "${MetaSecret}:FACEBOOK_PAGE_ID::" }
+            - { Name: FACEBOOK_PAGE_ACCESS_TOKEN, ValueFrom: !Sub "${MetaSecret}:FACEBOOK_PAGE_ACCESS_TOKEN::" }
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: app
+        - Name: web
+          Image: !Ref ImageUri
+          Essential: true
+          DependsOn: [{ ContainerName: migrate, Condition: SUCCESS }]
+          PortMappings: [{ ContainerPort: 8000 }]
+          LinuxParameters: { InitProcessEnabled: true }
+          Environment:
+            - { Name: DJANGO_ALLOWED_HOSTS, Value: !Ref DomainName }
+            - { Name: DJANGO_BEHIND_PROXY, Value: "true" }
+            - { Name: APP_TIME_ZONE, Value: !Ref TimeZone }
+            - { Name: GOSPEL_LANGUAGE, Value: !Ref GospelLanguage }
+            - { Name: WEB_CONCURRENCY, Value: "2" }
+            - { Name: DB_HOST, Value: !GetAtt Database.Endpoint.Address }
+            - { Name: DB_PORT, Value: !GetAtt Database.Endpoint.Port }
+            - { Name: DB_NAME, Value: gospel }
+          Secrets:
+            - { Name: DJANGO_SECRET_KEY, ValueFrom: !Ref DjangoSecret }
+            - { Name: DB_USER, ValueFrom: !Sub "${DatabaseSecret}:username::" }
+            - { Name: DB_PASSWORD, ValueFrom: !Sub "${DatabaseSecret}:password::" }
+            - { Name: WHATSAPP_PHONE_NUMBER_ID, ValueFrom: !Sub "${MetaSecret}:WHATSAPP_PHONE_NUMBER_ID::" }
+            - { Name: WHATSAPP_ACCESS_TOKEN, ValueFrom: !Sub "${MetaSecret}:WHATSAPP_ACCESS_TOKEN::" }
+            - { Name: FACEBOOK_PAGE_ID, ValueFrom: !Sub "${MetaSecret}:FACEBOOK_PAGE_ID::" }
+            - { Name: FACEBOOK_PAGE_ACCESS_TOKEN, ValueFrom: !Sub "${MetaSecret}:FACEBOOK_PAGE_ACCESS_TOKEN::" }
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: app
+  Service:
+    Type: AWS::ECS::Service
+    DependsOn: [HttpsListener, PublicRoutesA, PublicRoutesB]
+    Properties:
+      # No DesiredCount: autoscaling owns it, and a deploy must not reset it.
+      Cluster: !Ref Cluster
+      TaskDefinition: !Ref TaskDefinition
+      LaunchType: FARGATE
+      EnableExecuteCommand: true
+      HealthCheckGracePeriodSeconds: 120
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+        DeploymentCircuitBreaker: { Enable: true, Rollback: true }
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: ENABLED
+          Subnets: [!Ref PublicSubnetA, !Ref PublicSubnetB]
+          SecurityGroups: [!Ref AppSecurityGroup]
+      LoadBalancers:
+        - { ContainerName: web, ContainerPort: 8000, TargetGroupArn: !Ref TargetGroup }
+  ScalableTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    Properties:
+      ServiceNamespace: ecs
+      ScalableDimension: ecs:service:DesiredCount
+      ResourceId: !Sub service/${Cluster}/${Service.Name}
+      MinCapacity: !Ref MinTasks
+      MaxCapacity: !Ref MaxTasks
+  ScalingPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: cpu
+      PolicyType: TargetTrackingScaling
+      ScalingTargetId: !Ref ScalableTarget
+      TargetTrackingScalingPolicyConfiguration:
+        TargetValue: 60
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ECSServiceAverageCPUUtilization
+
+  # Every Saturday at 06:00, draft next week's gospels. It never sends anything.
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: run-task
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ecs:RunTask
+                Resource: !Ref TaskDefinition
+              - Effect: Allow
+                Action: iam:PassRole
+                Resource: [!GetAtt ExecutionRole.Arn, !GetAtt TaskRole.Arn]
+  PrepareWeek:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      ScheduleExpression: cron(0 6 ? * SAT *)
+      ScheduleExpressionTimezone: !Ref TimeZone
+      FlexibleTimeWindow: { Mode: "OFF" }
+      Target:
+        Arn: !GetAtt Cluster.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        Input: '{"containerOverrides": [{"name": "web", "command": ["python", "manage.py", "prepare_week", "--next"]}]}'
+        EcsParameters:
+          TaskDefinitionArn: !Ref TaskDefinition
+          LaunchType: FARGATE
+          NetworkConfiguration:
+            AwsvpcConfiguration:
+              AssignPublicIp: ENABLED
+              Subnets: [!Ref PublicSubnetA, !Ref PublicSubnetB]
+              SecurityGroups: [!Ref AppSecurityGroup]
+
+Outputs:
+  Url:
+    Value: !Sub https://${DomainName}
+  LoadBalancerAddress:
+    Description: Point the domain here (CNAME) when DNS is managed outside Route 53
+    Value: !GetAtt LoadBalancer.DNSName
+  ClusterName:
+    Value: !Ref Cluster
+  ServiceName:
+    Value: !GetAtt Service.Name
+  MetaSecretArn:
+    Value: !Ref MetaSecret

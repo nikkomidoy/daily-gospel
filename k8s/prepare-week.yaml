@@ -1,0 +1,34 @@
+# Drafts next week's gospels every Saturday. It never sends anything.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: prepare-week
+spec:
+  schedule: "0 6 * * 6"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 4
+      template:
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            seccompProfile: { type: RuntimeDefault }
+          containers:
+            - name: prepare-week
+              image: daily-gospel
+              command: [python, manage.py, prepare_week, --next]
+              envFrom:
+                - configMapRef: { name: daily-gospel }
+                - secretRef: { name: daily-gospel }
+              resources:
+                requests: { cpu: 100m, memory: 128Mi }
+                limits: { memory: 256Mi }
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities: { drop: [ALL] }

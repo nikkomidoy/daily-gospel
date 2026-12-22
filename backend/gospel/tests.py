@@ -118,7 +118,7 @@ class ApiTests(TestCase):
 
     def test_everything_needs_a_login(self):
         self.client.logout()
-        for path in ("messages", "destinations", "week?start=2026-12-21"):
+        for path in ("messages", "destinations", "week?start=2026-12-21", "whatsapp-groups"):
             self.assertEqual(self.client.get(f"/api/{path}").status_code, 403)
         self.assertEqual(self.approve().status_code, 403)
 
@@ -212,6 +212,31 @@ class ApiTests(TestCase):
         ]
         for data in bad:
             self.assertEqual(create(**data).status_code, 400, data)
+
+    @override_settings(**META)
+    @patch("gospel.sending.requests.get")
+    def test_whatsapp_groups_follow_every_page(self, get):
+        def page(groups, after=None):
+            paging = {"cursors": {"after": after}, "next": "https://x"} if after else {}
+            return Mock(ok=True, json=lambda: {"data": {"groups": groups}, "paging": paging})
+
+        get.side_effect = [
+            page([{"id": "g1", "subject": "Parish"}], after="c1"),
+            page([{"id": "g2", "subject": "Choir", "created_at": "1"}]),
+        ]
+        response = self.client.get("/api/whatsapp-groups")
+        self.assertEqual(response.json()["groups"],
+                         [{"id": "g1", "subject": "Parish"}, {"id": "g2", "subject": "Choir"}])  # fmt: skip
+        self.assertEqual(get.call_args.kwargs["params"], {"limit": 1024, "after": "c1"})
+
+    @patch("gospel.sending.requests.get")
+    def test_whatsapp_groups_report_problems(self, get):
+        self.assertIn("not set up", self.client.get("/api/whatsapp-groups").json()["detail"])
+        with override_settings(**META):
+            get.return_value = Mock(ok=False, status_code=400, json=lambda: {"error": {"message": "No OBA"}})
+            response = self.client.get("/api/whatsapp-groups")
+        self.assertEqual((response.status_code, response.json()["detail"]),
+                         (502, "Meta would not list the groups: No OBA"))  # fmt: skip
 
     def test_removed_destination_keeps_history(self):
         Delivery.objects.create(message=self.message, destination=self.group, status="sent")

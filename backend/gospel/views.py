@@ -24,6 +24,10 @@ class Conflict(APIException):
     status_code = status.HTTP_409_CONFLICT
 
 
+class BadGateway(APIException):
+    status_code = status.HTTP_502_BAD_GATEWAY
+
+
 @ensure_csrf_cookie
 def app_shell(request):
     index = settings.FRONTEND_DIST / "index.html"
@@ -210,6 +214,15 @@ def mark_sent(request, pk):
         if delivery.status != Delivery.Status.SENT:
             sending.mark_sent(delivery, request.user)
     return Response(MessageSerializer(message_queryset().get(pk=message.pk)).data)
+
+
+@api_view(["GET"])
+def whatsapp_groups(request):
+    """Groups the WhatsApp business number made through the Groups API, to pick from."""
+    try:
+        return Response({"groups": sending.whatsapp_groups()})
+    except sending.MetaError as exc:
+        raise BadGateway(str(exc)) from exc
 
 
 class DestinationViewSet(viewsets.ModelViewSet):

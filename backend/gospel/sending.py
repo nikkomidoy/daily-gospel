@@ -19,6 +19,10 @@ class SendError(Exception):
     """Sending failed; the text is safe to show to the user."""
 
 
+class MetaError(Exception):
+    """A call to Meta's API failed; the text is safe to show to the user."""
+
+
 class NotAllowed(Exception):
     """The message isn't in a state where this action makes sense."""
 
@@ -88,11 +92,44 @@ def _post_part(destination, text):
             "Check the chat before trying again."
         ) from exc
     if not response.ok:
+        raise SendError(f"Meta rejected the message: {_error_detail(response)}")
+
+
+def _error_detail(response):
+    try:
+        return response.json()["error"]["message"]
+    except (ValueError, KeyError, TypeError):
+        return f"HTTP {response.status_code}"
+
+
+def whatsapp_groups():
+    """Groups the business number created through Meta's Groups API, as {id, subject}."""
+    if not api_configured(Destination.Channel.WHATSAPP):
+        raise MetaError("WhatsApp API credentials are not set up on the server.")
+    url = f"{settings.GRAPH_API_URL}/{settings.WHATSAPP_PHONE_NUMBER_ID}/groups"
+    headers = {"Authorization": f"Bearer {settings.WHATSAPP_ACCESS_TOKEN}"}
+    params = {"limit": 1024}
+    groups = []
+    # Meta allows 10,000 groups per number, so ten full pages is everything.
+    for _ in range(10):
         try:
-            detail = response.json()["error"]["message"]
-        except (ValueError, KeyError, TypeError):
-            detail = f"HTTP {response.status_code}"
-        raise SendError(f"Meta rejected the message: {detail}")
+            response = requests.get(url, params=params, headers=headers, timeout=20)
+        except requests.RequestException as exc:
+            raise MetaError("Meta could not be reached. Try again.") from exc
+        if not response.ok:
+            raise MetaError(f"Meta would not list the groups: {_error_detail(response)}")
+        try:
+            data = response.json()
+            page = data.get("data", {}).get("groups", [])
+            groups += [{"id": str(g["id"]), "subject": g.get("subject") or ""} for g in page]
+            paging = data.get("paging") or {}
+            after = (paging.get("cursors") or {}).get("after")
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise MetaError("Meta sent back a group list this app doesn't understand.") from exc
+        if not (page and after and paging.get("next")):
+            break
+        params = {"limit": 1024, "after": after}
+    return groups
 
 
 def send(message_id, destination, user):

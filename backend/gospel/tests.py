@@ -9,8 +9,8 @@ from django.utils import timezone
 
 from .models import Delivery, Destination, Message
 from .readings import (
+    QUESTION_BLANK,
     REFLECTION_BLANK,
-    SUMMARY_BLANK,
     ReadingError,
     fetch_reading,
     prepare_week,
@@ -39,7 +39,7 @@ class ReadingTests(TestCase):
         self.assertEqual(
             Message.objects.get(date=MONDAY).body.split("\n\n"),
             [
-                SUMMARY_BLANK,
+                QUESTION_BLANK,
                 "This is our reflection for today",
                 "Holy Gospel of Jesus Christ according to Saint Luke 1:39-45, 56",
                 "Mary set out\nto Elizabeth's house.",
@@ -140,7 +140,7 @@ class ApiTests(TestCase):
         self.assertEqual(response.status_code, 409)
 
     def test_blanks_must_be_filled_in_before_approval(self):
-        for blank in (SUMMARY_BLANK, REFLECTION_BLANK):
+        for blank in (QUESTION_BLANK, REFLECTION_BLANK):
             Message.objects.update(body=blank)
             response = self.post(f"messages/{self.message.pk}/approve", {"body": blank})
             self.assertEqual(response.status_code, 409)

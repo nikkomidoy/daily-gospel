@@ -16,7 +16,7 @@ from rest_framework.views import APIView
 
 from . import sending
 from .models import Delivery, Destination, Message
-from .readings import REFLECTION_BLANK, SUMMARY_BLANK, prepare_week, week_dates
+from .readings import QUESTION_BLANK, REFLECTION_BLANK, prepare_week, week_dates
 from .serializers import DestinationSerializer, MessageSerializer
 
 
@@ -165,7 +165,7 @@ class MessageViewSet(viewsets.ModelViewSet):
             message = get_object_or_404(Message.objects.select_for_update(), pk=pk)
             if request.data.get("body") != message.body:
                 raise Conflict("The text changed since you opened it. Review it again.")
-            if SUMMARY_BLANK in message.body or REFLECTION_BLANK in message.body:
+            if QUESTION_BLANK in message.body or REFLECTION_BLANK in message.body:
                 raise Conflict("Fill in the parts in [brackets] before approving.")
             if message.status != Message.Status.APPROVED:
                 message.status = Message.Status.APPROVED

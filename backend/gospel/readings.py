@@ -12,7 +12,7 @@ from django.conf import settings
 from .models import Message
 
 # Blanks the user fills in. A message that still has one can't be approved.
-SUMMARY_BLANK = "[Write one sentence about the gospel]"
+QUESTION_BLANK = "[Write one reflection question about the gospel]"
 REFLECTION_BLANK = "[Write a reflection of about 100 words]"
 
 
@@ -89,7 +89,7 @@ def compose_body(reading):
     footer = [line for line in (reading.copyright, "Source: dailygospel.org") if line]
     return "\n\n".join(
         [
-            SUMMARY_BLANK,
+            QUESTION_BLANK,
             "This is our reflection for today",
             reading.title,
             reading.text,

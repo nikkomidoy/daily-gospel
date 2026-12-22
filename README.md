@@ -49,7 +49,7 @@ Meta decides what can be automated, so each chat uses one of two modes.
 
 Readings come from [Evangelizo / dailygospel.org](https://dailygospel.org), 30 days either side of today. The English text is copyright of the Confraternity of Christian Doctrine, so the notice stays in each message. Check their terms before sending to a large audience. When a day has several Masses (Christmas Eve, for example) the feed picks one, so check those days.
 
-Each draft has a blank for one sentence about the gospel, "This is our reflection for today", the gospel, and a blank for a reflection of about 100 words. Fill in both blanks before approving; a draft that still has one can't be approved.
+Each draft has a blank for one reflection question about the gospel, "This is our reflection for today", the gospel, and a blank for a reflection of about 100 words. Fill in both blanks before approving; a draft that still has one can't be approved.
 
 Next week is drafted every Saturday at 06:00. You can also press "Prepare this week" at any time.
 

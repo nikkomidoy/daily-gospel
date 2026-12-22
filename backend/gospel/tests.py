@@ -8,7 +8,14 @@ from django.test import Client, TestCase, override_settings
 from django.utils import timezone
 
 from .models import Delivery, Destination, Message
-from .readings import ReadingError, fetch_reading, prepare_week, week_dates
+from .readings import (
+    REFLECTION_BLANK,
+    SUMMARY_BLANK,
+    ReadingError,
+    fetch_reading,
+    prepare_week,
+    week_dates,
+)
 from .sending import SendError, split_text
 
 MONDAY = date(2026, 12, 21)
@@ -26,6 +33,21 @@ def feed(url, params, timeout):
 
 
 class ReadingTests(TestCase):
+    @patch("gospel.readings.requests.get", side_effect=feed)
+    def test_draft_order(self, _):
+        prepare_week(MONDAY)
+        self.assertEqual(
+            Message.objects.get(date=MONDAY).body.split("\n\n"),
+            [
+                SUMMARY_BLANK,
+                "This is our reflection for today",
+                "Holy Gospel of Jesus Christ according to Saint Luke 1:39-45, 56",
+                "Mary set out\nto Elizabeth's house.",
+                REFLECTION_BLANK,
+                "Copyright © CCD\nSource: dailygospel.org",
+            ],
+        )
+
     @patch("gospel.readings.requests.get", side_effect=feed)
     def test_parses_feed(self, _):
         reading = fetch_reading(MONDAY)
@@ -116,6 +138,13 @@ class ApiTests(TestCase):
     def test_approval_must_match_the_current_text(self):
         response = self.post(f"messages/{self.message.pk}/approve", {"body": "older text"})
         self.assertEqual(response.status_code, 409)
+
+    def test_blanks_must_be_filled_in_before_approval(self):
+        for blank in (SUMMARY_BLANK, REFLECTION_BLANK):
+            Message.objects.update(body=blank)
+            response = self.post(f"messages/{self.message.pk}/approve", {"body": blank})
+            self.assertEqual(response.status_code, 409)
+            self.assertIn("[brackets]", response.json()["detail"])
 
     def test_editing_withdraws_approval(self):
         self.assertEqual(self.approve().json()["approved_by"], "ana")

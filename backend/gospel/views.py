@@ -16,12 +16,16 @@ from rest_framework.views import APIView
 
 from . import sending
 from .models import Delivery, Destination, Message
-from .readings import prepare_week, week_dates
+from .readings import QUESTION_BLANK, REFLECTION_BLANK, prepare_week, week_dates
 from .serializers import DestinationSerializer, MessageSerializer
 
 
 class Conflict(APIException):
     status_code = status.HTTP_409_CONFLICT
+
+
+class BadGateway(APIException):
+    status_code = status.HTTP_502_BAD_GATEWAY
 
 
 @ensure_csrf_cookie
@@ -165,6 +169,8 @@ class MessageViewSet(viewsets.ModelViewSet):
             message = get_object_or_404(Message.objects.select_for_update(), pk=pk)
             if request.data.get("body") != message.body:
                 raise Conflict("The text changed since you opened it. Review it again.")
+            if QUESTION_BLANK in message.body or REFLECTION_BLANK in message.body:
+                raise Conflict("Fill in the parts in [brackets] before approving.")
             if message.status != Message.Status.APPROVED:
                 message.status = Message.Status.APPROVED
                 message.approved_by = request.user
@@ -208,6 +214,15 @@ def mark_sent(request, pk):
         if delivery.status != Delivery.Status.SENT:
             sending.mark_sent(delivery, request.user)
     return Response(MessageSerializer(message_queryset().get(pk=message.pk)).data)
+
+
+@api_view(["GET"])
+def whatsapp_groups(request):
+    """Groups the WhatsApp business number made through the Groups API, to pick from."""
+    try:
+        return Response({"groups": sending.whatsapp_groups()})
+    except sending.MetaError as exc:
+        raise BadGateway(str(exc)) from exc
 
 
 class DestinationViewSet(viewsets.ModelViewSet):

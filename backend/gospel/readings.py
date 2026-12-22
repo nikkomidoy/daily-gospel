@@ -11,6 +11,10 @@ from django.conf import settings
 
 from .models import Message
 
+# Blanks the user fills in. A message that still has one can't be approved.
+QUESTION_BLANK = "[Write one reflection question about the gospel]"
+REFLECTION_BLANK = "[Write a reflection of about 100 words]"
+
 
 class ReadingError(Exception):
     """The gospel for a day could not be fetched."""
@@ -82,11 +86,17 @@ def fetch_reading(day):
 
 
 def compose_body(reading):
-    heading = ["Daily Gospel", f"{reading.date:%A, %B} {reading.date.day}, {reading.date.year}"]
-    if reading.day_name:
-        heading.append(reading.day_name)
     footer = [line for line in (reading.copyright, "Source: dailygospel.org") if line]
-    return "\n\n".join(["\n".join(heading), reading.title, reading.text, "\n".join(footer)])
+    return "\n\n".join(
+        [
+            QUESTION_BLANK,
+            "This is our reflection for today",
+            reading.title,
+            reading.text,
+            REFLECTION_BLANK,
+            "\n".join(footer),
+        ]
+    )
 
 
 def week_dates(day):

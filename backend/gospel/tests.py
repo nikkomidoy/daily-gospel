@@ -8,7 +8,14 @@ from django.test import Client, TestCase, override_settings
 from django.utils import timezone
 
 from .models import Delivery, Destination, Message
-from .readings import ReadingError, fetch_reading, prepare_week, week_dates
+from .readings import (
+    QUESTION_BLANK,
+    REFLECTION_BLANK,
+    ReadingError,
+    fetch_reading,
+    prepare_week,
+    week_dates,
+)
 from .sending import SendError, split_text
 
 MONDAY = date(2026, 12, 21)
@@ -26,6 +33,21 @@ def feed(url, params, timeout):
 
 
 class ReadingTests(TestCase):
+    @patch("gospel.readings.requests.get", side_effect=feed)
+    def test_draft_order(self, _):
+        prepare_week(MONDAY)
+        self.assertEqual(
+            Message.objects.get(date=MONDAY).body.split("\n\n"),
+            [
+                QUESTION_BLANK,
+                "This is our reflection for today",
+                "Holy Gospel of Jesus Christ according to Saint Luke 1:39-45, 56",
+                "Mary set out\nto Elizabeth's house.",
+                REFLECTION_BLANK,
+                "Copyright © CCD\nSource: dailygospel.org",
+            ],
+        )
+
     @patch("gospel.readings.requests.get", side_effect=feed)
     def test_parses_feed(self, _):
         reading = fetch_reading(MONDAY)
@@ -96,7 +118,7 @@ class ApiTests(TestCase):
 
     def test_everything_needs_a_login(self):
         self.client.logout()
-        for path in ("messages", "destinations", "week?start=2026-12-21"):
+        for path in ("messages", "destinations", "week?start=2026-12-21", "whatsapp-groups"):
             self.assertEqual(self.client.get(f"/api/{path}").status_code, 403)
         self.assertEqual(self.approve().status_code, 403)
 
@@ -116,6 +138,13 @@ class ApiTests(TestCase):
     def test_approval_must_match_the_current_text(self):
         response = self.post(f"messages/{self.message.pk}/approve", {"body": "older text"})
         self.assertEqual(response.status_code, 409)
+
+    def test_blanks_must_be_filled_in_before_approval(self):
+        for blank in (QUESTION_BLANK, REFLECTION_BLANK):
+            Message.objects.update(body=blank)
+            response = self.post(f"messages/{self.message.pk}/approve", {"body": blank})
+            self.assertEqual(response.status_code, 409)
+            self.assertIn("[brackets]", response.json()["detail"])
 
     def test_editing_withdraws_approval(self):
         self.assertEqual(self.approve().json()["approved_by"], "ana")
@@ -183,6 +212,31 @@ class ApiTests(TestCase):
         ]
         for data in bad:
             self.assertEqual(create(**data).status_code, 400, data)
+
+    @override_settings(**META)
+    @patch("gospel.sending.requests.get")
+    def test_whatsapp_groups_follow_every_page(self, get):
+        def page(groups, after=None):
+            paging = {"cursors": {"after": after}, "next": "https://x"} if after else {}
+            return Mock(ok=True, json=lambda: {"data": {"groups": groups}, "paging": paging})
+
+        get.side_effect = [
+            page([{"id": "g1", "subject": "Parish"}], after="c1"),
+            page([{"id": "g2", "subject": "Choir", "created_at": "1"}]),
+        ]
+        response = self.client.get("/api/whatsapp-groups")
+        self.assertEqual(response.json()["groups"],
+                         [{"id": "g1", "subject": "Parish"}, {"id": "g2", "subject": "Choir"}])  # fmt: skip
+        self.assertEqual(get.call_args.kwargs["params"], {"limit": 1024, "after": "c1"})
+
+    @patch("gospel.sending.requests.get")
+    def test_whatsapp_groups_report_problems(self, get):
+        self.assertIn("not set up", self.client.get("/api/whatsapp-groups").json()["detail"])
+        with override_settings(**META):
+            get.return_value = Mock(ok=False, status_code=400, json=lambda: {"error": {"message": "No OBA"}})
+            response = self.client.get("/api/whatsapp-groups")
+        self.assertEqual((response.status_code, response.json()["detail"]),
+                         (502, "Meta would not list the groups: No OBA"))  # fmt: skip
 
     def test_removed_destination_keeps_history(self):
         Delivery.objects.create(message=self.message, destination=self.group, status="sent")

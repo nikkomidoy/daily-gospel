@@ -13,6 +13,7 @@ urlpatterns = [
     path("login", views.LoginView.as_view()),
     path("logout", views.logout_view),
     path("week", views.WeekView.as_view()),
+    path("whatsapp-groups", views.whatsapp_groups),
     path("deliveries/<int:pk>/mark-sent", views.mark_sent),
     path("", include(router.urls)),
 ]

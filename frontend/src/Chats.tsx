@@ -8,6 +8,10 @@ interface Props {
 }
 
 type Draft = Omit<Destination, 'id'> & { id?: number }
+interface WhatsAppGroup {
+  id: string
+  subject: string
+}
 const blank: Draft = { name: '', channel: 'whatsapp', kind: 'group', mode: 'share', address: '' }
 
 /** What the address field means for this kind of chat, or null when there's nothing to enter. */
@@ -32,9 +36,22 @@ export default function Chats({ chats, setChats, apiConfigured }: Props) {
   const [draft, setDraft] = useState<Draft>(blank)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [groups, setGroups] = useState<WhatsAppGroup[] | null>(null)
 
   const address = addressField(draft)
   const apiPossible = draft.channel === 'whatsapp' || draft.kind === 'personal'
+  const canLoadGroups =
+    draft.channel === 'whatsapp' && draft.kind === 'group' && draft.mode === 'api' && apiConfigured.whatsapp
+
+  const loadGroups = () =>
+    run(async () => {
+      setGroups((await api<{ groups: WhatsAppGroup[] }>('whatsapp-groups')).groups)
+    })
+
+  function pickGroup(id: string) {
+    const group = groups?.find((g) => g.id === id)
+    if (group) setDraft({ ...draft, address: group.id, name: draft.name || group.subject })
+  }
 
   function change(values: Partial<Draft>) {
     const next = { ...draft, ...values }
@@ -122,6 +139,28 @@ export default function Chats({ chats, setChats, apiConfigured }: Props) {
             {apiNote(draft)}
             {!apiConfigured[draft.channel] && ' API credentials are not set up on the server yet.'}
           </p>
+        )}
+        {canLoadGroups && (
+          <div className="row">
+            <button type="button" disabled={busy} onClick={loadGroups}>
+              {groups ? 'Reload groups' : 'Load groups from WhatsApp'}
+            </button>
+            {groups?.length === 0 && (
+              <span className="muted">Your business number has no groups made through the API.</span>
+            )}
+          </div>
+        )}
+        {canLoadGroups && !!groups?.length && (
+          <label>
+            Pick a group
+            <select value={groups.some((g) => g.id === draft.address) ? draft.address : ''}
+              onChange={(e) => pickGroup(e.target.value)}>
+              <option value="" disabled>Choose…</option>
+              {groups.map((g) => (
+                <option key={g.id} value={g.id}>{g.subject || g.id}</option>
+              ))}
+            </select>
+          </label>
         )}
         {address && (
           <label>

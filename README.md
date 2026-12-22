@@ -53,7 +53,27 @@ Each draft has a blank for one reflection question about the gospel, "This is ou
 
 Next week is drafted every Saturday at 06:00. You can also press "Prepare this week" at any time.
 
-## Deploy to AWS (Docker on ECS Fargate)
+## Deploy to AWS Lightsail (one small server)
+
+The cheapest way to run this on AWS: the app, PostgreSQL and HTTPS share one server. Needs Docker and the AWS CLI signed in to your account (`aws login`).
+
+```bash
+AWS_REGION=us-east-1 DOMAIN_NAME=gospel.example.com TIME_ZONE=America/Toronto infra/lightsail/deploy.sh
+```
+
+1. The first run shows the monthly price, asks before creating the server, then prints a DNS record.
+2. Add that record where your domain is managed. On Cloudflare, choose "DNS only".
+3. Run the same command again. It builds the app, sends it to the server and starts it.
+4. Create your user with the command it prints.
+
+- **Updating:** run the same command again. The site is down for a few seconds.
+- **More memory:** `BUNDLE=small_3_0` creates a 2 GB server. It only applies when the server is created.
+- **Automatic sending:** fill in `/opt/daily-gospel/.env` on the server, then deploy again.
+- **SSH:** the key is `~/.ssh/lightsail-daily-gospel`. Keep a copy; new deploys need it. The Lightsail console can also open a terminal in the browser.
+- **Backups:** the database is dumped every night to `/opt/daily-gospel/backups` (14 days), and Lightsail takes a daily snapshot of the whole server (the last 7). Deleting the server deletes its automatic snapshots, so make a manual one first.
+- **Scheduled jobs' output:** `sudo journalctl -t daily-gospel` on the server.
+
+## Deploy to AWS with autoscaling (Docker on ECS Fargate)
 
 Needs Docker and the AWS CLI signed in to your account (`aws login`). This creates a load balancer, HTTPS certificate, PostgreSQL database and autoscaling containers, all of which are billed.
 
